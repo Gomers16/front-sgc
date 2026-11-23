@@ -70,7 +70,7 @@
         <!-- Sin datos del dateo (se entró por URL): teléfono a mano. -->
         <template v-else>
           <v-alert type="info" variant="tonal" density="compact" class="mb-3">
-            No llegaron los datos del dateo. Indica abajo el convenio del cliente.
+            No llegaron los datos del dateo. Indica abajo el {{ ticketTele ? 'origen' : 'convenio del cliente' }}.
           </v-alert>
           <v-text-field
             v-model="telefonoFallback"
@@ -81,8 +81,35 @@
           />
         </template>
 
+        <!-- Ticket de Telemercadeo: sin convenio ni descuento y con origen. -->
+        <template v-if="ticketTele">
+          <v-alert
+            type="info"
+            variant="tonal"
+            density="compact"
+            class="mb-4"
+            data-test="ticket-gestion-tele"
+          >
+            <template v-if="gestionId">
+              Viene de la gestión #{{ gestionId }} de Telemercadeo: va sin convenio ni descuento. Al
+              aprobarse, la gestión queda dateada.
+            </template>
+            <template v-else>Ticket de Telemercadeo: va sin convenio ni descuento.</template>
+          </v-alert>
+          <v-select
+            v-model="origenId"
+            :items="origenesItems"
+            item-title="nombre"
+            item-value="id"
+            label="Origen *"
+            variant="outlined"
+            density="compact"
+            class="mb-4"
+            data-test="origen-ticket-tele"
+          />
+        </template>
         <!-- Convenio: decisión obligatoria (convenio o "Sin convenio (directo)"). -->
-        <div class="mb-4" data-test="decision-convenio">
+        <div v-else class="mb-4" data-test="decision-convenio">
           <div class="text-subtitle-2 font-weight-bold mb-2">Convenio del cliente</div>
           <v-alert
             v-if="comercialEsAsesorConvenio"
@@ -268,7 +295,13 @@ import {
   camposFallbackParaTicket,
   etiquetaCanalIntento,
   esConflictoSegundaVez,
+  TIPOS_COMERCIAL_TICKET,
+  camposGestionParaTicket,
+  camposTicketTele,
+  esTicketTele,
 } from './intentoDateo'
+import { leerGestionIdQuery, opcionesOrigen, type OrigenItem } from '@/views/comercial/dateos/payloadDateo'
+import { getCatalogosTele, getGestion } from '@/services/telemercadeoService'
 import {
   asignadoSegunBusqueda,
   camposConvenioCrear,
@@ -290,6 +323,8 @@ const turnoId = computed(() => {
   return Number.isFinite(n) && n > 0 ? n : null
 })
 const placa = computed(() => String(route.query.placa ?? ''))
+// Gestión de Telemercadeo de la que viene el intento (DateoCreate → ?gestion_id=).
+const gestionId = computed(() => leerGestionIdQuery(route.query.gestion_id))
 
 const puedeElegirComercial = computed(() => auth.hasAnyRole(['SUPER_ADMIN', 'GERENCIA']))
 const agentes = ref<AgenteLight[]>([])
@@ -365,6 +400,36 @@ const camposConvenio = computed(() =>
     convenioElegido(convenioSel.value?.id, sinConvenio.value),
     comercialEsAsesorConvenio.value
   )
+)
+
+/* Ticket de Telemercadeo: origen obligatorio (el del intento o el de la gestión). */
+const ticketTele = computed(() =>
+  esTicketTele({
+    gestionId: gestionId.value,
+    canal: intento?.canal,
+    tipoAgente: agenteDelTicket.value?.tipo,
+  })
+)
+const origenId = ref<number | null>(intento?.telemercadeo_origen_id ?? null)
+const origenesActivos = ref<OrigenItem[]>([])
+const origenGestion = ref<OrigenItem | null>(null)
+const origenesItems = computed(() => opcionesOrigen(origenesActivos.value, origenGestion.value))
+watch(
+  ticketTele,
+  async (v) => {
+    if (!v || origenesActivos.value.length) return
+    try {
+      origenesActivos.value = (await getCatalogosTele()).origenes
+      if (gestionId.value) {
+        const g = await getGestion(gestionId.value)
+        origenGestion.value = { id: g.origen_id, nombre: g.origen_nombre ?? 'Origen de la gestión' }
+        if (origenId.value === null) origenId.value = g.origen_id
+      }
+    } catch (err) {
+      console.error('Error cargando los orígenes:', err)
+    }
+  },
+  { immediate: true }
 )
 
 const observacion = ref('')
@@ -460,7 +525,7 @@ const puedeEnviar = computed(() => {
   if (!observacion.value.trim()) return false
   if (!evidencias.chat.url || !evidencias.whatsapp.url || !evidencias.bloqueo.url) return false
   if (puedeElegirComercial.value && !comercialId.value) return false
-  if (camposConvenio.value === null) return false
+  if (ticketTele.value ? !origenId.value : camposConvenio.value === null) return false
   if (Object.values(evidencias).some((e) => e.uploading)) return false
   return true
 })
@@ -481,7 +546,8 @@ async function enviar() {
       ...(intento
         ? camposIntentoParaTicket(intento)
         : camposFallbackParaTicket(null, telefonoFallback.value)),
-      ...camposConvenio.value,
+      ...(ticketTele.value ? camposTicketTele(origenId.value) : camposConvenio.value),
+      ...camposGestionParaTicket(gestionId.value),
     })
     router.push({ name: 'TicketDetalle', params: { id: ticket.id } }).catch(() => {})
   } catch (err) {
@@ -512,13 +578,10 @@ onMounted(async () => {
     loadingAgentes.value = true
     try {
       // GET /agentes-captacion/light solo filtra por UN tipo a la vez — se
-      // pide COMERCIAL y CONVENIO por separado y se combinan, para excluir
-      // ASESOR_TELEMERCADEO (no aplica a este flujo de dateos).
-      const [comerciales, convenio] = await Promise.all([
-        listAgentesCaptacion('ASESOR_COMERCIAL'),
-        listAgentesCaptacion('ASESOR_CONVENIO'),
-      ])
-      agentes.value = [...comerciales, ...convenio].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'))
+      // pide cada tipo por separado y se combinan. Incluye Telemercadeo
+      // (decisión 2026-11-23).
+      const listas = await Promise.all(TIPOS_COMERCIAL_TICKET.map((t) => listAgentesCaptacion(t)))
+      agentes.value = listas.flat().sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'))
     } finally {
       loadingAgentes.value = false
     }

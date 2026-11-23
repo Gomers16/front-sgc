@@ -4,11 +4,15 @@
 import router from '@/router'
 import AuthService from '@/services/AuthService'
 import { defineStore } from 'pinia'
+import { esAsesorTelemercadeo } from '@/utils/permisosTelemercadeo'
+import { cargarSedeDesdeMe, limpiarSede } from '@/services/sedeActiva'
 
 /** Usuario COMPLETO del sistema (viene de /me) */
 export interface User {
   id: number
   agenteId?: number | null
+  /** Tipo del agente de captación ligado (p. ej. ASESOR_TELEMERCADEO); viene en login y /me. */
+  agenteTipo?: string | null
   razonSocialId: number
   rolId: number
   epsId: number
@@ -43,6 +47,7 @@ export interface User {
 interface UserAuth {
   id: number
   agenteId?: number | null
+  agenteTipo?: string | null
   nombres: string
   apellidos: string
   correo: string
@@ -87,6 +92,8 @@ export const useAuthStore = defineStore('auth', {
     isAuthenticated: (s) => !!s.token && !!s.user,
     currentUserId: (s) => s.user?.id || null,
     currentAgenteId: (s) => s.user?.agenteId ?? null,
+    currentAgenteTipo: (s) => s.user?.agenteTipo ?? null,
+    esAsesorTelemercadeo: (s) => esAsesorTelemercadeo(s.user),
 
     userRole: (s) => s.user?.rol?.nombre || null,
 
@@ -148,6 +155,7 @@ export const useAuthStore = defineStore('auth', {
       this.token = null
       localStorage.removeItem('user')
       localStorage.removeItem('token')
+      limpiarSede()
       router.push('/login')
     },
 
@@ -166,6 +174,7 @@ export const useAuthStore = defineStore('auth', {
 
         this.user = response.user as User
         localStorage.setItem('user', JSON.stringify(this.user))
+        cargarSedeDesdeMe(response) // multi-sede: sede propia / elegibles
 
         const currentPath = router.currentRoute.value.path
         const rol = this.user.rol.nombre
@@ -173,11 +182,22 @@ export const useAuthStore = defineStore('auth', {
         if (currentPath === '/login' || currentPath === '/register') {
           switch (rol) {
             case 'COMERCIAL': {
-              const asesorId = this.user.agenteId || this.user.id
-              router.push({
-                name: 'FichaComercialAsesor',
-                params: { id: asesorId },
-              })
+              // Asesor de Telemercadeo: aterriza en "Mi gestión".
+              if (esAsesorTelemercadeo(this.user)) {
+                router.push({ name: 'TelemercadeoMiGestion' })
+                break
+              }
+              // La ficha va por id de AGENTE. Sin agente vinculado no hay
+              // ficha propia: antes se usaba user.id como si fuera un id de
+              // agente y abría la ficha de otro agente (o una vacía).
+              if (this.user.agenteId) {
+                router.push({
+                  name: 'FichaComercialAsesor',
+                  params: { id: this.user.agenteId },
+                })
+              } else {
+                router.push({ name: 'ComercialDateos' })
+              }
               break
             }
 

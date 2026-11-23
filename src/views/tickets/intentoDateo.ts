@@ -22,6 +22,8 @@ export interface IntentoDateo {
   es_avance: boolean
   comprobante_avance_url: string | null
   telefono: string | null
+  /** Origen elegido por el asesor de Telemercadeo (solo en ese caso). */
+  telemercadeo_origen_id?: number
 }
 
 const num = (v: unknown): number | null => {
@@ -49,6 +51,8 @@ export function normalizarIntentoDateo(raw: unknown): IntentoDateo | null {
     comprobante_avance_url: str(r.comprobante_avance_url),
     telefono: str(r.telefono),
   }
+  const origen = num(r.telemercadeo_origen_id)
+  if (origen !== null) intento.telemercadeo_origen_id = origen
   return intento.canal ? intento : null
 }
 
@@ -72,6 +76,7 @@ type CamposIntento = Pick<
   | 'es_avance'
   | 'comprobante_avance_url'
   | 'telefono'
+  | 'telemercadeo_origen_id'
 >
 
 /** Campos del intento para el body de crearTicketExcepcionDateo(). */
@@ -84,6 +89,9 @@ export function camposIntentoParaTicket(intento: IntentoDateo): CamposIntento {
     es_avance: intento.es_avance,
     comprobante_avance_url: intento.es_avance ? intento.comprobante_avance_url : null,
     telefono: intento.telefono,
+    ...(intento.telemercadeo_origen_id
+      ? { telemercadeo_origen_id: intento.telemercadeo_origen_id }
+      : {}),
   }
 }
 
@@ -99,10 +107,47 @@ export function camposFallbackParaTicket(convenioId: number | null, telefono: st
 export function etiquetaCanalIntento(canal: string | null): string {
   if (canal === 'ASESOR_CONVENIO') return 'Asesor convenio'
   if (canal === 'ASESOR_COMERCIAL') return 'Asesor comercial'
+  if (canal === 'TELE') return 'Telemercadeo'
   return canal ?? '—'
 }
 
 /** ¿La respuesta de error es el 409 de turno de segunda vez? */
 export function esConflictoSegundaVez(data: unknown): boolean {
   return !!data && typeof data === 'object' && (data as { code?: unknown }).code === 'TURNO_SEGUNDA_VEZ'
+}
+
+/**
+ * Tipos de agente a cuyo nombre SUPER_ADMIN/GERENCIA pueden crear el ticket.
+ * Incluye Telemercadeo (decisión 2026-11-23): el backend ya lo aceptaba.
+ */
+export const TIPOS_COMERCIAL_TICKET = ['ASESOR_COMERCIAL', 'ASESOR_CONVENIO', 'ASESOR_TELEMERCADEO'] as const
+
+/** Ticket que nace de una gestión de Telemercadeo: manda la gestión (?gestion_id=). */
+export function camposGestionParaTicket(gestionId: number | null): { telemercadeo_gestion_id?: number } {
+  return gestionId ? { telemercadeo_gestion_id: gestionId } : {}
+}
+
+/**
+ * ¿Ticket de Telemercadeo? Con gestión, canal TELE o a nombre de un asesor de
+ * Telemercadeo (misma regla del backend): sin convenio, descuento ni avance.
+ */
+export function esTicketTele(p: {
+  gestionId: number | null
+  canal?: string | null
+  tipoAgente?: string | null
+}): boolean {
+  return p.gestionId !== null || p.canal === 'TELE' || p.tipoAgente === 'ASESOR_TELEMERCADEO'
+}
+
+/** Campos que mandan en un ticket de Telemercadeo (van al final del body). */
+export function camposTicketTele(origenId: number | null) {
+  return {
+    canal: 'TELE',
+    convenio_id: null,
+    sin_convenio: true,
+    descuento_id: null,
+    es_avance: false,
+    comprobante_avance_url: null,
+    ...(origenId ? { telemercadeo_origen_id: origenId } : {}),
+  }
 }

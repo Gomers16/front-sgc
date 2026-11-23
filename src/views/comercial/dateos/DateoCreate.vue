@@ -34,6 +34,37 @@
 
       <v-card-text class="py-4 py-sm-6 px-3 px-sm-4">
         <v-form ref="formRef" @submit.prevent="handleSubmit">
+          <!-- Telemercadeo: sin comisión -->
+          <v-alert
+            v-if="gestionIdQuery !== null"
+            type="info"
+            variant="tonal"
+            density="comfortable"
+            class="mb-4"
+            icon="mdi-information"
+            data-test="aviso-tele-sin-comision"
+          >
+            Los dateos de Telemercadeo no generan comisión. Cuentan para tus estadísticas y metas.
+          </v-alert>
+
+          <!-- Dateo desde una gestión de Telemercadeo (?gestion_id=) -->
+          <v-alert
+            v-if="gestionIdQuery !== null"
+            :type="errorGestion ? 'error' : 'info'"
+            variant="tonal"
+            density="comfortable"
+            class="mb-4"
+            icon="mdi-headset"
+          >
+            <template v-if="errorGestion">{{ errorGestion }}</template>
+            <template v-else-if="!gestionTele">Cargando la gestión #{{ gestionIdQuery }}…</template>
+            <template v-else>
+              <strong>Dateo desde la gestión #{{ gestionTele.id }} de Telemercadeo.</strong>
+              El canal (Telemercadeo), la placa y el servicio de la gestión quedan fijos; el
+              asesor es tu usuario. Al guardar, la gestión queda como “Dateado”.
+            </template>
+          </v-alert>
+
           <v-row>
             <!-- Canal -->
             <v-col cols="12" md="6">
@@ -53,7 +84,7 @@
             <v-col v-if="showTipoAsesor" cols="12" md="6">
               <v-select
                 v-model="form.tipo_asesor"
-                :items="['ASESOR_COMERCIAL', 'ASESOR_CONVENIO']"
+                :items="tiposAsesorOptions"
                 label="Tipo de Asesor"
                 variant="outlined"
                 :density="$vuetify.display.xs ? 'compact' : 'comfortable'"
@@ -93,8 +124,8 @@
               </v-autocomplete>
             </v-col>
 
-            <!-- Convenio -->
-            <v-col cols="12" md="6">
+            <!-- Convenio (oculto con una gestión de Telemercadeo) -->
+            <v-col v-if="mostrarConvenioEnDateo(gestionIdQuery, esTele)" cols="12" md="6">
               <v-autocomplete
                 v-model="form.convenio_id"
                 :items="conveniosVisibles"
@@ -121,6 +152,25 @@
               </v-autocomplete>
             </v-col>
 
+            <!-- Origen (Telemercadeo): lo único que elige el asesor -->
+            <v-col v-if="usaOrigenTele" cols="12" md="6">
+              <v-select
+                v-model="origenTeleId"
+                :items="origenesItems"
+                item-title="nombre"
+                item-value="id"
+                label="Origen *"
+                variant="outlined"
+                :density="$vuetify.display.xs ? 'compact' : 'comfortable'"
+                :rules="[rules.required]"
+                prepend-inner-icon="mdi-map-marker-path"
+                :loading="origenesLoading"
+                :hint="hintOrigen"
+                persistent-hint
+                data-test="origen-tele"
+              />
+            </v-col>
+
             <!-- Placa -->
             <v-col cols="12" md="6">
               <v-text-field
@@ -132,7 +182,8 @@
                 prepend-inner-icon="mdi-car"
                 :counter="6"
                 :maxlength="6"
-                hint="Formato válido: 3 letras + 3 dígitos, o 3 letras + 2 dígitos (+ letra opcional)"
+                :readonly="!!gestionTele"
+                :hint="gestionTele ? 'Placa de la gestión de Telemercadeo (fija).' : 'Formato válido: 3 letras + 3 dígitos, o 3 letras + 2 dígitos (+ letra opcional)'"
                 persistent-hint
               />
             </v-col>
@@ -150,12 +201,12 @@
                   <strong>RTM vigente — No puede datear aún</strong><br />
                   Esta placa tiene RTM vigente hasta el <strong>{{ rtmInfo?.valido_hasta }}</strong>.<br />
                   Podrá datear a partir del <strong>{{ rtmInfo?.puede_datear_desde }}</strong>
-                  ({{ diasVentanaPreRtm }} días antes del vencimiento).
+                  ({{ DIAS_VENTANA_PRE_VENCIMIENTO }} días antes del vencimiento).
                 </template>
                 <template v-else>
                   <strong>⚠️ RTM próxima a vencer</strong><br />
                   Esta placa tiene RTM vigente hasta el <strong>{{ rtmInfo?.valido_hasta }}</strong>.<br />
-                  Estás dentro de la ventana permitida de {{ diasVentanaPreRtm }} días previos al vencimiento.
+                  Estás dentro de la ventana permitida de {{ DIAS_VENTANA_PRE_VENCIMIENTO }} días previos al vencimiento.
                 </template>
               </v-alert>
             </v-col>
@@ -172,7 +223,8 @@
                 prepend-inner-icon="mdi-wrench"
                 :rules="[rules.required]"
                 :loading="serviciosLoading"
-                hint="RTM preseleccionado. Cambia si es para otro servicio."
+                :disabled="!!gestionTele"
+                :hint="gestionTele ? 'Servicio de la gestión de Telemercadeo (fijo).' : 'RTM preseleccionado. Cambia si es para otro servicio.'"
                 persistent-hint
               />
             </v-col>
@@ -340,7 +392,7 @@
           >
             <strong>RTM próxima a vencer</strong><br />
             Esta placa tiene RTM vigente hasta el <strong>{{ rtmInfo?.valido_hasta }}</strong>.<br />
-            Estás dentro de la ventana de {{ diasVentanaPreRtm }} días antes del vencimiento.
+            Estás dentro de la ventana de {{ DIAS_VENTANA_PRE_VENCIMIENTO }} días antes del vencimiento.
           </v-alert>
         </v-card-text>
         <v-card-actions class="justify-center pb-4 pb-sm-6 gap-2">
@@ -601,8 +653,22 @@ import {
 } from '@/views/tickets/intentoDateo'
 import descuentosService from '@/services/descuentosService'
 import type { Descuento } from '@/services/descuentosService'
-import serviciosService from '@/services/Servicios_service'
+import serviciosService, { servicioRtm } from '@/services/Servicios_service'
 import { useAuthStore } from '@/stores/AuthStore'
+import { getCatalogosTele, getGestion } from '@/services/telemercadeoService'
+import { esAsesorTelemercadeo, TIPO_AGENTE_TELE } from '@/utils/permisosTelemercadeo'
+import {
+  construirPayloadDateo,
+  leerGestionIdQuery,
+  mostrarAsesorEnDateo,
+  mostrarConvenioEnDateo,
+  mostrarOrigenTele,
+  opcionesOrigen,
+  requiereGestion,
+  type OrigenItem,
+} from './payloadDateo'
+import { DIAS_VENTANA_PRE_VENCIMIENTO } from '@/utils/ventanaRtm'
+import { mensajeErrorDateoGestion } from '@/views/comercial/telemercadeo/telemercadeoHelpers'
 
 const router = useRouter()
 const route = useRoute()
@@ -619,24 +685,80 @@ interface FormRef {
   validate: () => Promise<{ valid: boolean }>
 }
 
-interface CreateDateoPayload {
-  canal: 'FACHADA' | 'ASESOR' | 'TELE' | 'REDES'
-  origen: 'UI'
-  agente_id: number | null
-  convenio_id: number | null
-  placa: string | null
-  telefono: string | null
-  observacion: string | null
-  descuento_id?: number | null
-  es_avance?: boolean
-  comprobante_avance_url?: string | null
-  imagen_url?: string | null
-  imagen_mime?: string | null
-  imagen_tamano_bytes?: number | null
-  imagen_hash?: string | null
-  imagen_origen_id?: string | number | null
-   servicio_id?: number | null  // 🆕 agregar esta línea
-  confirmar_excepcion?: boolean // 🆕 excepción RTM_VIGENTE (SUPER_ADMIN/GERENCIA)
+/* ===== 🆕 Dateo desde una gestión de Telemercadeo (?gestion_id=) =====
+ * Canal TELE y servicio de la gestión fijos, sin selector de agente (el
+ * backend lo toma del token) y se envía telemercadeo_gestion_id. Sin
+ * gestion_id, nada de esto aplica y el formulario es el de siempre. */
+const gestionIdQuery = ref<number | null>(null)
+const gestionTele = ref<{ id: number; servicio_id: number; placa: string; telefono: string | null } | null>(null)
+const errorGestion = ref('')
+
+/* ===== Asesor de Telemercadeo: canal, tipo y agente bloqueados con su usuario
+ * (mismas refs de bloqueo que "desde ficha") y Origen como único selector. El
+ * backend lo impone igual. Sin gestión no datea: va a "Mi gestión". SA/GER con
+ * canal Telemercadeo eligen también el origen; los demás no cambian. ===== */
+const esTele = computed(() => esAsesorTelemercadeo(authStore.user))
+const usaOrigenTele = computed(() =>
+  mostrarOrigenTele(gestionIdQuery.value, esPrivilegiado.value, form.value.canal),
+)
+const origenTeleId = ref<number | null>(null)
+const origenesActivos = ref<OrigenItem[]>([])
+const origenesLoading = ref(false)
+const origenGestion = ref<OrigenItem | null>(null)
+const origenesItems = computed(() => opcionesOrigen(origenesActivos.value, origenGestion.value))
+const hintOrigen = computed(() => {
+  const g = origenGestion.value
+  if (!g) return 'De dónde salió este cliente.'
+  return origenTeleId.value === null || origenTeleId.value === g.id
+    ? 'Origen de la gestión. Puedes cambiarlo.'
+    : `La gestión tiene "${g.nombre}". El cambio queda registrado.`
+})
+
+async function cargarOrigenes() {
+  if (origenesActivos.value.length || origenesLoading.value) return
+  origenesLoading.value = true
+  try {
+    origenesActivos.value = (await getCatalogosTele()).origenes
+  } catch {
+    snackbar.value = { show: true, color: 'error', text: 'No se pudieron cargar los orígenes. Recarga la página.' }
+  } finally {
+    origenesLoading.value = false
+  }
+}
+
+function bloquearComoAsesorTele() {
+  fromAsesor.value = null
+  form.value.canal = 'TELE'
+  form.value.tipo_asesor = TIPO_AGENTE_TELE
+  form.value.agente_id = authStore.currentAgenteId
+  canalBloqueado.value = true
+  tipoAsesorBloqueado.value = true
+  agenteBloqueado.value = true
+}
+
+async function cargarGestionTele(id: number) {
+  try {
+    const g = await getGestion(id)
+    if (g.captacion_dateo_id) {
+      errorGestion.value = `La gestión #${id} ya tiene un dateo vinculado (#${g.captacion_dateo_id}).`
+      return
+    }
+    gestionTele.value = { id: g.id, servicio_id: g.servicio_id, placa: g.placa, telefono: g.telefono }
+    form.value.canal = 'TELE'
+    canalBloqueado.value = true
+    form.value.placa = g.placa
+    if (!form.value.telefono && g.telefono) form.value.telefono = g.telefono
+    form.value.servicio_id = g.servicio_id
+    origenGestion.value = { id: g.origen_id, nombre: g.origen_nombre ?? 'Origen de la gestión' }
+    if (origenTeleId.value === null) origenTeleId.value = g.origen_id
+  } catch (error) {
+    errorGestion.value =
+      error instanceof HttpError && error.status === 403
+        ? 'No puedes datear desde esta gestión: es de otro asesor.'
+        : error instanceof HttpError && error.status === 404
+          ? `La gestión #${id} no existe.`
+          : `No se pudo cargar la gestión #${id}.`
+  }
 }
 
 /* ===== Contexto desde ficha ===== */
@@ -707,7 +829,7 @@ const form = ref({
   placa: '',
   telefono: '',
   observacion: '',
-  tipo_asesor: null as 'ASESOR_COMERCIAL' | 'ASESOR_CONVENIO' | null,
+  tipo_asesor: null as 'ASESOR_COMERCIAL' | 'ASESOR_CONVENIO' | 'ASESOR_TELEMERCADEO' | null,
   descuento_id: null as number | null,
   es_avance: false as boolean,
   comprobante_avance_url: null as string | null,
@@ -735,8 +857,9 @@ async function loadServicios() {
     const data = await serviciosService.getActivos() // ajusta según tu servicio
     servicios.value = data
     // Preseleccionar RTM
-    const rtm = data.find((s: any) => s.codigoServicio?.toUpperCase() === 'RTM')
-    if (rtm) form.value.servicio_id = rtm.id
+    const rtm = servicioRtm(data)
+    if (gestionTele.value) form.value.servicio_id = gestionTele.value.servicio_id
+    else if (rtm && gestionIdQuery.value === null) form.value.servicio_id = rtm.id
   } catch (e) {
     console.error('Error cargando servicios:', e)
   } finally {
@@ -900,6 +1023,12 @@ const canalesOptions = [
   { title: 'Redes sociales', value: 'REDES' },
 ]
 
+const tiposAsesorOptions = computed(() =>
+  esTele.value
+    ? [{ title: 'Asesor de Telemercadeo', value: TIPO_AGENTE_TELE }]
+    : ['ASESOR_COMERCIAL', 'ASESOR_CONVENIO'],
+)
+
 const agentes = ref<AgenteItem[]>([])
 const conveniosAll = ref<{ id: number; nombre: string }[]>([])
 const conveniosAsignados = ref<{ id: number; nombre: string }[]>([])
@@ -975,7 +1104,6 @@ async function subirComprobante(): Promise<boolean> {
 const imageFile = ref<File | File[] | null>(null)
 const imagePreview = ref('')
 const MAX_IMAGE_MB = 8
-const diasVentanaPreRtm = 10
 
 
 function maxSizeRule(v: File | File[] | null) {
@@ -1045,17 +1173,21 @@ const rules = {
 }
 
 /* ===== Computed generales ===== */
-const showTipoAsesor = computed(() => {
-  return form.value.canal === 'ASESOR' || form.value.canal === 'TELE'
-})
+const showTipoAsesor = computed(() =>
+  mostrarAsesorEnDateo(form.value.canal, gestionIdQuery.value, esTele.value),
+)
 
-const mostrarAgente = computed(() => {
-  return form.value.canal === 'ASESOR' || form.value.canal === 'TELE'
-})
+const mostrarAgente = computed(() =>
+  mostrarAsesorEnDateo(form.value.canal, gestionIdQuery.value, esTele.value),
+)
 
 
 
 const canSubmit = computed(() => {
+  // Con gestion_id, solo cuando la gestión cargó bien.
+  if (gestionIdQuery.value !== null && (!gestionTele.value || !!errorGestion.value)) return false
+  if (requiereGestion(gestionIdQuery.value, esTele.value)) return false
+  if (usaOrigenTele.value && !origenTeleId.value) return false
   return (
     !!form.value.placa?.trim() &&
     PLACA_REGEX.test(form.value.placa.trim()) &&
@@ -1092,7 +1224,7 @@ function autoSeleccionarConvenioAsesorConvenio() {
 watch(
   () => form.value.tipo_asesor,
   () => {
-    if (fromAsesor.value && tipoAsesorBloqueado.value && agenteBloqueado.value) return
+    if ((fromAsesor.value || esTele.value) && tipoAsesorBloqueado.value && agenteBloqueado.value) return
     form.value.agente_id = null
     form.value.convenio_id = null
     form.value.descuento_id = null
@@ -1166,31 +1298,14 @@ async function confirmCreate() {
 
 /** Arma el payload desde form.value (imágenes ya subidas) y crea el dateo. */
 async function submitDateo(confirmarExcepcion = false) {
-  const payload: CreateDateoPayload = {
-    canal: form.value.canal,
-    origen: 'UI',
-    agente_id: form.value.agente_id,
-    convenio_id: form.value.convenio_id,
-    placa: form.value.placa ? form.value.placa.toUpperCase().trim() : null,
-    telefono: form.value.telefono || null,
-    observacion: form.value.observacion || null,
-    descuento_id: puedeSeleccionarDescuento.value ? (form.value.descuento_id || null) : null,
-    es_avance: form.value.es_avance || false,
-    comprobante_avance_url: form.value.es_avance ? (form.value.comprobante_avance_url || null) : null,
-    servicio_id: form.value.servicio_id || null, // 🆕
-  }
-
-  if (form.value.imagen_url) {
-    payload.imagen_url = form.value.imagen_url
-    payload.imagen_mime = form.value.imagen_mime ?? null
-    payload.imagen_tamano_bytes = form.value.imagen_tamano_bytes ?? null
-    payload.imagen_hash = form.value.imagen_hash ?? null
-    payload.imagen_origen_id = form.value.imagen_origen_id ?? null
-  }
-
-  if (confirmarExcepcion) payload.confirmar_excepcion = true
-
-  return createDateo(payload)
+  // Payload en payloadDateo.ts (con tests): sin gestión es exactamente el de siempre.
+  const payload = construirPayloadDateo(form.value, {
+    puedeSeleccionarDescuento: puedeSeleccionarDescuento.value,
+    confirmarExcepcion,
+    gestion: gestionTele.value,
+    origenTeleId: usaOrigenTele.value ? origenTeleId.value : null,
+  })
+  return createDateo(payload as Parameters<typeof createDateo>[0])
 }
 
 async function handleSubmit() {
@@ -1245,8 +1360,12 @@ async function handleSubmit() {
           } | undefined)
         : undefined
     const code = data?.code
+    const msgGestion = gestionTele.value ? mensajeErrorDateoGestion(code) : null
 
-    if (code === 'RTM_VIGENTE_EXCEPCION_DISPONIBLE' && esPrivilegiado.value) {
+    if (msgGestion) {
+      snackbar.value = { show: true, color: 'error', text: msgGestion }
+      if (code === 'GESTION_YA_DATEADA' || code === 'GESTION_AJENA') errorGestion.value = msgGestion
+    } else if (code === 'RTM_VIGENTE_EXCEPCION_DISPONIBLE' && esPrivilegiado.value) {
       excepcionRtmDias.value = data?.diasExcedidos ?? null
       showExcepcionRtmDialog.value = true
     } else if (code === 'DATEO_ACTIVO_EXCEPCION_DISPONIBLE' && esPrivilegiado.value) {
@@ -1331,7 +1450,11 @@ function irACrearTicketExcepcionDateo() {
   router
     .push({
       name: 'TicketExcepcionDateoCreate',
-      query: { turno_id: String(info.turnoId), placa: form.value.placa || '' },
+      query: {
+        turno_id: String(info.turnoId),
+        placa: form.value.placa || '',
+        ...(gestionIdQuery.value ? { gestion_id: String(gestionIdQuery.value) } : {}),
+      },
       state: info.intento ? { intento: intentoParaHistorial(info.intento) } : undefined,
     })
     .catch(() => {})
@@ -1339,7 +1462,11 @@ function irACrearTicketExcepcionDateo() {
 
 function handleConfirmSuccess() {
   showSuccessDialog.value = false
-  if (fromAsesor.value) {
+  if (gestionTele.value) {
+    router
+      .push({ name: 'TelemercadeoMiGestion' })
+      .catch(() => router.push('/comercial/telemercadeo/mi-gestion'))
+  } else if (fromAsesor.value) {
     router
       .push({ name: 'FichaComercialAsesor', params: { id: String(fromAsesor.value) } })
       .catch((err) => console.error('Error navegando a FichaComercialAsesor:', err))
@@ -1380,6 +1507,13 @@ async function loadCatalogos() {
   try {
     const agentesData = await listAgentesCaptacion()
     agentes.value = agentesData
+    // Su propio agente siempre se ve por nombre, aunque no venga en la lista.
+    const propio = authStore.currentAgenteId
+    if (esTele.value && propio && !agentes.value.some((a) => a.id === propio)) {
+      const u = authStore.user
+      const nombre = [u?.nombres, u?.apellidos].filter(Boolean).join(' ') || 'Tu usuario'
+      agentes.value = [...agentes.value, { id: propio, nombre, tipo: TIPO_AGENTE_TELE }]
+    }
 
     try {
       const conveniosData = await listConveniosLight()
@@ -1395,6 +1529,10 @@ async function loadCatalogos() {
   }
 }
 
+watch(usaOrigenTele, (v) => {
+  if (v) cargarOrigenes()
+})
+
 onMounted(() => {
   const q = route.query.fromFicha as string | undefined
   fromAsesor.value = q ? Number(q) : null
@@ -1405,6 +1543,19 @@ onMounted(() => {
   const telefonoQuery = route.query.telefono as string | undefined
   if (placaQuery) form.value.placa = placaQuery.toUpperCase()
   if (telefonoQuery) form.value.telefono = telefonoQuery
+
+  // 🆕 Dateo desde una gestión de Telemercadeo
+  gestionIdQuery.value = leerGestionIdQuery(route.query.gestion_id)
+  if (gestionIdQuery.value !== null) {
+    form.value.canal = 'TELE'
+    canalBloqueado.value = true
+    cargarGestionTele(gestionIdQuery.value)
+  }
+  if (requiereGestion(gestionIdQuery.value, esTele.value)) {
+    router.replace({ name: 'TelemercadeoMiGestion', query: { requiere_gestion: '1' } }).catch(() => {})
+    return
+  }
+  if (esTele.value) bloquearComoAsesorTele()
 
   loadCatalogos()
   loadDescuentos()

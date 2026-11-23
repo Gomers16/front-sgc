@@ -17,6 +17,8 @@ declare module 'vue-router' {
     title?: string
     requiresAuth?: boolean
     roles?: string[]
+    /** Tipo de agente exigido (p. ej. ASESOR_TELEMERCADEO); lo valida el guard de main.ts. */
+    agenteTipo?: string
   }
 }
 
@@ -260,6 +262,33 @@ const routes: RouteRecordRaw[] = [
       title: 'Telemercadeo',
       requiresAuth: true,
       roles: ['SUPER_ADMIN', 'GERENCIA', 'COMERCIAL'],
+    },
+  },
+
+  // Telemercadeo · "Mi gestión": solo COMERCIAL con agente ASESOR_TELEMERCADEO.
+  // El guard de main.ts redirige al dashboard a quien no tenga ese agente.
+  {
+    path: '/comercial/telemercadeo/mi-gestion',
+    name: 'TelemercadeoMiGestion',
+    component: () => import('@/views/comercial/telemercadeo/TelemercadeoMiGestion.vue'),
+    meta: {
+      layout: 'MainLayout',
+      title: 'Mi gestión · Telemercadeo',
+      requiresAuth: true,
+      roles: ['COMERCIAL'],
+      agenteTipo: 'ASESOR_TELEMERCADEO',
+    },
+  },
+  // Telemercadeo · Control (gerencia). Mismos roles que los endpoints de control.
+  {
+    path: '/comercial/telemercadeo/control',
+    name: 'TelemercadeoControl',
+    component: () => import('@/views/comercial/telemercadeo/TelemercadeoControl.vue'),
+    meta: {
+      layout: 'MainLayout',
+      title: 'Control de Telemercadeo',
+      requiresAuth: true,
+      roles: ['SUPER_ADMIN', 'GERENCIA'],
     },
   },
 

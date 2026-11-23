@@ -1,5 +1,11 @@
 // src/services/http.ts
 // Motor central basado en fetch para TODOS tus services (sin "any")
+import {
+  AVISO_SOLO_LECTURA,
+  cabecerasSede,
+  frenarEscrituraEnTodas,
+  mostrarAvisoSede,
+} from './sedeActiva'
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 type ParamPrimitive = string | number | boolean | null | undefined
@@ -16,6 +22,8 @@ export interface RequestOptions<TBody = unknown> {
   expectJson?: boolean
   // Permite cancelar/abortar requests
   signal?: AbortSignal
+  // Recibe las cabeceras de una respuesta OK (p. ej. avisos en descargas)
+  onHeaders?: (headers: Headers) => void
 }
 
 export class HttpError extends Error {
@@ -56,6 +64,8 @@ function extractMessage(data: unknown, fallback: string): string {
 function makeHeaders(userHeaders?: Record<string, string>, body?: unknown) {
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    // Multi-sede: X-Sede-Id solo para SUPER_ADMIN/GERENCIA (ver sedeActiva.ts)
+    ...cabecerasSede(),
     ...(userHeaders || {}),
   }
 
@@ -134,8 +144,14 @@ export async function http<TResp = unknown, TBody = unknown>(
     credentials = 'omit', // 👈 SIN cookies por defecto
     expectJson = true,
     signal,
+    onHeaders,
   }: RequestOptions<TBody> = {}
 ): Promise<TResp> {
+  // Multi-sede: "Todas las sedes" es solo lectura (aviso en pantalla, sin request).
+  if (frenarEscrituraEnTodas(method)) {
+    throw new HttpError(400, AVISO_SOLO_LECTURA, { code: 'E_SEDE_SCOPE' })
+  }
+
   const url = buildUrl(path, params)
   const init: RequestInit = {
     method,
@@ -157,9 +173,11 @@ export async function http<TResp = unknown, TBody = unknown>(
       errData = await parseResponse(res, true)
       errMsg = extractMessage(errData, errMsg)
     } catch { /* ignore */ }
+    if ((errData as { code?: string } | undefined)?.code === 'E_SEDE_SCOPE') mostrarAvisoSede(errMsg)
     throw new HttpError(res.status, errMsg, errData)
   }
 
+  onHeaders?.(res.headers)
   return (await parseResponse(res, expectJson)) as TResp
 }
 
@@ -206,6 +224,20 @@ export function upload<T = unknown>(
 // Descargar como blob (PDF, Excel, imagen, etc.)
 export function download(path: string, params?: Params) {
   return http<Blob>(path, { params, expectJson: false })
+}
+
+// Igual que download(), pero devuelve también las cabeceras de la respuesta
+// (p. ej. Content-Disposition o avisos como X-Detalle-Truncado).
+export async function downloadConCabeceras(path: string, params?: Params) {
+  let headers: Headers = new Headers()
+  const blob = await http<Blob>(path, {
+    params,
+    expectJson: false,
+    onHeaders: (h) => {
+      headers = h
+    },
+  })
+  return { blob, headers }
 }
 
 
