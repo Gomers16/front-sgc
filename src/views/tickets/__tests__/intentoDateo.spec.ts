@@ -7,6 +7,10 @@ import {
   camposFallbackParaTicket,
   etiquetaCanalIntento,
   esConflictoSegundaVez,
+  TIPOS_COMERCIAL_TICKET,
+  camposGestionParaTicket,
+  camposTicketTele,
+  esTicketTele,
 } from '../intentoDateo'
 
 // Forma del campo `intento` del 409 REQUIERE_TICKET_DATEO.
@@ -97,5 +101,47 @@ describe('textos', () => {
     expect(esConflictoSegundaVez({ code: 'TURNO_SEGUNDA_VEZ', message: '...' })).toBe(true)
     expect(esConflictoSegundaVez({ code: 'TICKET_TURNO_OTRO_DIA' })).toBe(false)
     expect(esConflictoSegundaVez(undefined)).toBe(false)
+  })
+})
+
+describe('ticket desde una gestión de Telemercadeo', () => {
+  it('manda telemercadeo_gestion_id solo si viene de una gestión', () => {
+    expect(camposGestionParaTicket(12)).toEqual({ telemercadeo_gestion_id: 12 })
+    expect(camposGestionParaTicket(null)).toEqual({})
+  })
+
+  it('ticket TELE: con gestión, canal TELE o asesor de Telemercadeo', () => {
+    expect(esTicketTele({ gestionId: 12 })).toBe(true)
+    expect(esTicketTele({ gestionId: null, canal: 'TELE' })).toBe(true)
+    expect(esTicketTele({ gestionId: null, tipoAgente: 'ASESOR_TELEMERCADEO' })).toBe(true)
+    expect(esTicketTele({ gestionId: null, canal: 'ASESOR_COMERCIAL', tipoAgente: 'ASESOR_COMERCIAL' })).toBe(false)
+  })
+
+  it('ticket TELE va sin convenio, descuento ni avance y con origen', () => {
+    expect({ ...camposIntentoParaTicket(normalizarIntentoDateo(intento409)!), ...camposTicketTele(3) }).toMatchObject({
+      canal: 'TELE',
+      convenio_id: null,
+      sin_convenio: true,
+      descuento_id: null,
+      es_avance: false,
+      comprobante_avance_url: null,
+      telemercadeo_origen_id: 3,
+    })
+    expect(camposTicketTele(null)).not.toHaveProperty('telemercadeo_origen_id')
+  })
+
+  it('gerencia puede elegir asesores de Telemercadeo y el canal TELE se lee bien', () => {
+    expect(TIPOS_COMERCIAL_TICKET).toContain('ASESOR_TELEMERCADEO')
+    expect(etiquetaCanalIntento('TELE')).toBe('Telemercadeo')
+  })
+})
+
+describe('origen del asesor de Telemercadeo en el ticket', () => {
+  it('viaja del 409 al ticket; sin origen el payload no cambia', () => {
+    const con = normalizarIntentoDateo({ ...intento409, canal: 'TELE', telemercadeo_origen_id: 3 })!
+    expect(camposIntentoParaTicket(con).telemercadeo_origen_id).toBe(3)
+    expect(camposIntentoParaTicket(normalizarIntentoDateo(intento409)!)).not.toHaveProperty(
+      'telemercadeo_origen_id',
+    )
   })
 })
